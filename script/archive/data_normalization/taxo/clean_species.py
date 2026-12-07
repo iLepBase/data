@@ -31,7 +31,7 @@ from openpyxl import load_workbook
 
 
 # =========================
-# 输出列与固定配置
+# Output columns and fixed settings
 # =========================
 
 EXPECTED_COLUMNS = [
@@ -65,7 +65,7 @@ INAT_TAXA_URL = "https://api.inaturalist.org/v1/taxa/{taxon_id}"
 INAT_LEPIDOPTERA_TAXON_ID = 47157
 DEFAULT_NCBI_API_KEY = os.environ.get("NCBI_API_KEY", "")
 
-# 多个 review 事件同时存在时，优先采用更接近最终人工判断的那条。
+# When multiple review events exist, prefer the one closest to the final manual decision.
 REVIEW_STAGE_PRIORITY = {
     "gbif_species": 1,
     "inat_species": 2,
@@ -86,14 +86,14 @@ REVIEW_OUTPUT_COLUMNS = [
     "note",
 ]
 REVIEW_BUCKET_LABELS = {
-    "review_subfamily": "亚科待补",
-    "review_genus": "物种待定",
-    "review_none": "完全未定",
+    "review_subfamily": "Subfamily pending",
+    "review_genus": "Species unresolved",
+    "review_none": "Unresolved",
 }
 
 
 # =========================
-# 基础文本工具
+# Basic text utilities
 # =========================
 
 def now_iso() -> str:
@@ -256,7 +256,7 @@ def merge_link_values(*values: str) -> str:
 
 
 # =========================
-# Review 输出辅助
+# Review output helpers
 # =========================
 
 def review_stage_source(stage: str) -> str:
@@ -515,7 +515,7 @@ def build_subfamily_review_items(
 ) -> list["ReviewItem"]:
     if reviews:
         return reviews
-    # 物种已定但亚科最终仍为空时，补一条简洁的 review 原因。
+    # Add a brief review reason when the species was resolved but the subfamily is still missing.
     return [
         ReviewItem(
             origin_species=origin_species,
@@ -531,7 +531,7 @@ def build_subfamily_review_items(
 
 
 # =========================
-# 数据结构与网络层
+# Data structures and network access
 # =========================
 
 @dataclass
@@ -731,7 +731,7 @@ class HttpClient:
 
 
 # =========================
-# 分类源客户端
+# Taxonomy source clients
 # =========================
 
 class NCBIClient:
@@ -1122,7 +1122,7 @@ class INaturalistClient:
 
 
 # =========================
-# 主解析流程
+# Main name resolution workflow
 # =========================
 
 class TaxonomyResolver:
@@ -1316,7 +1316,7 @@ class TaxonomyResolver:
             genus_status = "no_match"
             genus_candidates = []
 
-        # 只有物种链走到 iNaturalist 仍失败，且 genus fallback 也失败时才进入 review。
+        # Send the name for review only if both the species lookup through iNaturalist and the genus fallback fail.
         if inat_status == "ambiguous":
             reviews.append(
                 ReviewItem(
@@ -1506,7 +1506,7 @@ class TaxonomyResolver:
 
 
 # =========================
-# 文件读写
+# File input and output
 # =========================
 
 def build_expected_index(raw_headers: list[str]) -> dict[str, int | None]:
@@ -1727,7 +1727,7 @@ def parse_args() -> argparse.Namespace:
 
 
 # =========================
-# 主入口
+# Command-line entry point
 # =========================
 
 def main() -> int:
@@ -1851,7 +1851,7 @@ def main() -> int:
         if pool is not None:
             pool.shutdown(wait=True)
 
-    # 亚科补填必须等整批物种都解析完，才能做同属回填。
+    # Resolve the full batch before filling missing subfamilies from species in the same genus.
     genus_groups: dict[str, list[str]] = {}
     for key in species_order:
         if key not in result_by_key:
@@ -1892,7 +1892,7 @@ def main() -> int:
                 res.fill["sfid"] = donor_sfid
                 res.fill["note"] = append_note(res.fill["note"], "subfamily_backfilled_from_same_genus")
 
-    # 同属仍补不上时，再用 NCBI genus 补亚科。
+    # If the batch has no matching genus with a subfamily, try the NCBI genus record.
     for key in species_order:
         if key not in result_by_key:
             continue
@@ -1902,7 +1902,7 @@ def main() -> int:
         origin_species = species_map[key]
         resolver._backfill_subfamily_from_ncbi_genus(origin_species, res.fill, res.reviews)
 
-    # 最后一层再用 iNaturalist genus 补亚科。
+    # Use the iNaturalist genus record as the final fallback for the subfamily.
     for key in species_order:
         if key not in result_by_key:
             continue

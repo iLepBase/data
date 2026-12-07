@@ -87,6 +87,8 @@ def load_taxonomy(path: Path) -> dict[str, dict[str, str]]:
             raise ValueError(f"Taxonomy TSV has no header: {path}")
 
         for row in reader:
+            if row.get("resolution_status") and row["resolution_status"] != "resolved":
+                continue
             origin_species = normalize_space(row.get("origin Species", ""))
             if not origin_species:
                 continue

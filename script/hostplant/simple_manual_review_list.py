@@ -26,7 +26,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 
-UNRESOLVED_TAG = "[Unresolved: Possible Nomen nudum / Typo]（未解决：疑似裸名或拼写错误）"
+UNRESOLVED_TAG = "[Unresolved: Possible nomen nudum or typo]"
 
 
 def s(value: Any) -> str:
@@ -217,13 +217,13 @@ class GhostNameResolver:
         if same_genus_found:
             return ChainDecision()
 
-        detail = "LepIndex 检索到同词尾记录但属不一致"
+        detail = "LepIndex returned records with the same specific epithet in a different genus"
         if cross_family:
-            detail += "，且分布跨多个科"
+            detail += " and across multiple families"
         reason = (
-            "GNR 模糊/部分匹配仍无法给出可直接采用的鳞翅目物种；"
-            "BOLD 无记录；"
-            f"{detail}。按规则停止追查并打标。"
+            "GNR fuzzy and partial matches returned no usable Lepidoptera species. "
+            "BOLD returned no records. "
+            f"{detail}. The lookup was stopped and the name flagged for review."
         )
         return ChainDecision(
             should_stop=True,
@@ -254,7 +254,7 @@ def write_csv(path: Path, rows: list[dict[str, str]], fieldnames: list[str]) -> 
             writer.writerow({k: row.get(k, "") for k in fieldnames})
 
 
-def stage_source_zh(stage: str) -> str:
+def source_from_stage(stage: str) -> str:
     stage = s(stage)
     if stage.startswith("gbif_subfamily_backfill"):
         return "GBIF/NCBI"
@@ -262,10 +262,10 @@ def stage_source_zh(stage: str) -> str:
         return "GBIF"
     if stage.startswith("ncbi"):
         return "NCBI"
-    return "未知"
+    return "Unknown"
 
 
-def source_to_zh(source: str) -> str:
+def format_source(source: str) -> str:
     source_raw = s(source)
     if source_raw == "GNR->BOLD->LepIndex":
         return source_raw
@@ -274,24 +274,24 @@ def source_to_zh(source: str) -> str:
         return "GBIF"
     if source == "NCBI":
         return "NCBI"
-    return "未知"
+    return "Unknown"
 
 
 def reason_to_zh(reason: str) -> str:
     reason = s(reason)
     if reason.startswith("ambiguous_gbif_match"):
         if "HIGHERRANK" in reason:
-            return "GBIF返回上级匹配（非明确物种），程序无法自动定种。"
+            return "GBIF matched a higher rank without identifying a species."
         if "FUZZY" in reason:
-            return "GBIF返回模糊匹配（疑似拼写差异），程序无法自动确认。"
-        return "GBIF返回多候选/不一致结果，程序无法自动确认。"
+            return "GBIF returned a fuzzy match, possibly due to a spelling difference."
+        return "GBIF returned multiple or conflicting matches."
     if reason == "ambiguous_genus_when_backfilling_subfamily":
-        return "补亚科时，NCBI属名有多个同名候选。"
+        return "NCBI returned multiple genus homonyms during the subfamily lookup."
     if reason == "ambiguous_genus_candidates":
-        return "NCBI属名有多个候选，无法自动选择。"
+        return "NCBI returned multiple genus candidates, so automatic selection was inconclusive."
     if reason.startswith("exception:"):
-        return "查询过程出现异常，需人工复核。"
-    return f"程序未能自动确定（{reason}）。"
+        return "The lookup failed and requires manual review."
+    return f"Automatic resolution was inconclusive ({reason})."
 
 
 def parse_recommended_name(rec: str) -> str:
@@ -372,7 +372,7 @@ def parse_candidates(candidates_json: str) -> list[Candidate]:
             taxid = s(item.get("taxid")) or s(item.get("TaxId"))
             candidate_id = taxid
             link = ncbi_link(taxid)
-            # NCBI 同名属跨界常见（例如昆虫/植物），若能识别到非鳞翅目则过滤
+            # NCBI can return genus homonyms across kingdoms. Exclude records known to fall outside Lepidoptera.
             lineage = item.get("lineage") or []
             order_names = [
                 s(n.get("scientific_name"))
@@ -389,7 +389,7 @@ def parse_candidates(candidates_json: str) -> list[Candidate]:
             or s(item.get("species"))
         )
         if rank in {"KINGDOM", "PHYLUM", "CLASS", "ORDER", "CLADE"}:
-            # 太高阶的候选对人工定种帮助不大，优先丢弃
+            # Discard higher-rank candidates that are unlikely to help identify the species.
             continue
         if name:
             candidates.append(
@@ -453,11 +453,11 @@ def extract_gbif_metrics(group: list[dict[str, str]]) -> tuple[str, str, str, st
     status_text = " / ".join(sorted(statuses))
 
     if homonym_notes:
-        homonym_text = "；".join(sorted(homonym_notes))
+        homonym_text = "; ".join(sorted(homonym_notes))
     elif "SYNONYM" in statuses:
-        homonym_text = "SYNONYM（同物异名，非同名）"
+        homonym_text = "SYNONYM (no homonym indicated)"
     elif match_types:
-        homonym_text = "未见 homonym 提示"
+        homonym_text = "No homonym indicated"
     else:
         homonym_text = ""
 
@@ -478,7 +478,7 @@ def parse_recommended_candidate(rec: str, stage: str, source_links: str) -> Cand
 
     stage = s(stage)
     source_links = s(source_links)
-    source = "未知"
+    source = "Unknown"
     link = ""
 
     if "ncbi" in stage.lower() or "ncbi" in source_links.lower():
@@ -491,7 +491,7 @@ def parse_recommended_candidate(rec: str, stage: str, source_links: str) -> Cand
             link = gbif_link(cand_id)
     else:
         if cand_id.isdigit():
-            # 默认先按 GBIF 处理（review 中 gbif_species 占多数）
+            # Default to GBIF because most review records originate from gbif_species.
             source = "GBIF"
             link = gbif_link(cand_id)
 
@@ -501,47 +501,47 @@ def parse_recommended_candidate(rec: str, stage: str, source_links: str) -> Cand
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "生成中文人工校正清单：原始名、校正后的名字、来源、链接、"
-            "GBIF匹配类型、GBIF置信度、GBIF分类状态、GBIF重名状态、为什么需要校正。"
+            "Generate a manual review list with the original and corrected names, source, link, "
+            "GBIF match type, confidence, taxonomic status, homonym status, and reason for review."
         )
     )
     parser.add_argument(
         "--review-csv",
         default="/home/iLepbase/data/raw/hostplant/Lepidoptera.review.csv",
-        help="输入 review.csv 路径",
+        help="Path to the input review.csv file",
     )
     parser.add_argument(
         "--output-csv",
         default="/home/iLepbase/data/raw/hostplant/人工校正清单_简化.csv",
-        help="输出简化清单路径",
+        help="Path to the simplified review list",
     )
     parser.add_argument(
         "--max-candidates",
         type=int,
         default=5,
-        help="每个原始名最多输出候选数（默认5）",
+        help="Maximum number of candidates per original name (default: 5)",
     )
     parser.add_argument(
         "--only-multi-candidates",
         action="store_true",
-        help="仅输出同一个原始名存在多个候选的冲突项（人工二选一/多选一）。",
+        help="Include only original names with multiple candidates requiring a manual choice.",
     )
     parser.add_argument(
         "--disable-ghost-stop",
         action="store_true",
-        help="关闭 GNR->BOLD->LepIndex 幽灵名拦截逻辑（默认开启）。",
+        help="Disable the GNR -> BOLD -> LepIndex check for potentially invalid names (enabled by default).",
     )
     parser.add_argument(
         "--chain-workers",
         type=int,
         default=6,
-        help="在线链路并发数（默认6）。",
+        help="Number of concurrent online lookups (default: 6).",
     )
     parser.add_argument(
         "--chain-progress-every",
         type=int,
         default=200,
-        help="在线链路每处理 N 个名称打印一次进度（默认200）。",
+        help="Report progress every N names during online lookups (default: 200).",
     )
     return parser.parse_args()
 
@@ -608,22 +608,22 @@ def main() -> int:
 
         chain_decision = chain_decision_by_origin.get(origin_name, ChainDecision())
         if chain_decision.should_stop:
-            reason_text = "；".join(sorted(reason_set))
+            reason_text = "; ".join(sorted(reason_set))
             if reason_text:
-                reason_text = f"{reason_text}；{chain_decision.reason}"
+                reason_text = f"{reason_text}; {chain_decision.reason}"
             else:
                 reason_text = chain_decision.reason
             out_rows.append(
                 {
-                    "原始名": origin_name,
-                    "校正后的名字": UNRESOLVED_TAG,
-                    "来源": source_to_zh(chain_decision.source),
-                    "链接": chain_decision.link or "（无可用详情链接）",
-                    "GBIF匹配类型": gbif_match_type,
-                    "GBIF置信度": gbif_confidence,
-                    "GBIF分类状态": gbif_status,
-                    "GBIF重名状态": gbif_homonym,
-                    "为什么需要校正": reason_text,
+                    "Original name": origin_name,
+                    "Corrected name": UNRESOLVED_TAG,
+                    "Source": format_source(chain_decision.source),
+                    "Link": chain_decision.link or "(No detail link available)",
+                    "GBIF match type": gbif_match_type,
+                    "GBIF confidence": gbif_confidence,
+                    "GBIF taxonomic status": gbif_status,
+                    "GBIF homonym status": gbif_homonym,
+                    "Reason for review": reason_text,
                 }
             )
             total_candidates += 1
@@ -647,7 +647,7 @@ def main() -> int:
         for r in group:
             candidates.extend(parse_candidates(s(r.get("candidates_json"))))
 
-        # 若推荐项不在候选中，补一个推荐候选（并尽量给可点击链接）
+        # Add the recommended match if it is missing, with a clickable link when available.
         existing_keys = {(normalize_name(c.name), c.source, c.link, c.candidate_id) for c in candidates}
         for r in group:
             rec_obj = parse_recommended_candidate(
@@ -666,7 +666,7 @@ def main() -> int:
                     existing_keys.add(key)
                     candidates.append(rec_obj)
 
-        # 去重并保序
+        # Remove duplicates while preserving order.
         seen = set()
         dedup_candidates: list[Candidate] = []
         for cand in candidates:
@@ -675,7 +675,7 @@ def main() -> int:
                 seen.add(key)
                 dedup_candidates.append(cand)
 
-        # 若没有候选，则至少放程序推荐；再没有就留待人工检索
+        # Use the recommended match when no candidates remain. Otherwise, leave the name for manual lookup.
         if not dedup_candidates:
             for r in group:
                 rec_name = parse_recommended_name(s(r.get("recommended_candidate")))
@@ -683,7 +683,7 @@ def main() -> int:
                     dedup_candidates.append(
                         Candidate(
                             name=rec_name,
-                            source=stage_source_zh(s(r.get("stage"))),
+                            source=source_from_stage(s(r.get("stage"))),
                             link=s(r.get("source_links")),
                             candidate_id=parse_recommended_id(s(r.get("recommended_candidate"))),
                         )
@@ -692,11 +692,11 @@ def main() -> int:
         if not dedup_candidates:
             genus_hint = origin_name.split()[0] if origin_name.split() else ""
             if genus_hint:
-                dedup_candidates = [Candidate(name=f"{genus_hint}（仅属级候选）", source="未知", link="")]
+                dedup_candidates = [Candidate(name=f"{genus_hint} (genus-level candidate only)", source="Unknown", link="")]
             else:
-                dedup_candidates = [Candidate(name="（无候选，请人工检索）", source="未知", link="")]
+                dedup_candidates = [Candidate(name="(No candidate; look up manually)", source="Unknown", link="")]
 
-        # 推荐候选靠前
+        # Put recommended candidates first.
         def candidate_sort_key(cand: Candidate) -> tuple[int, str]:
             is_rec = 1 if normalize_name(cand.name) in recommended_names else 0
             return (-is_rec, cand.name.lower())
@@ -706,7 +706,7 @@ def main() -> int:
         if args.only_multi_candidates and len(dedup_candidates) <= 1:
             continue
 
-        reason_text = "；".join(sorted(reason_set))
+        reason_text = "; ".join(sorted(reason_set))
 
         for cand in dedup_candidates:
             is_recommended = False
@@ -717,15 +717,15 @@ def main() -> int:
             mark = "" if is_recommended else ""
             out_rows.append(
                 {
-                    "原始名": origin_name,
-                    "校正后的名字": f"{mark}{cand.name}",
-                    "来源": source_to_zh(cand.source),
-                    "链接": cand.link or "（无可用详情链接）",
-                    "GBIF匹配类型": gbif_match_type,
-                    "GBIF置信度": gbif_confidence,
-                    "GBIF分类状态": gbif_status,
-                    "GBIF重名状态": gbif_homonym,
-                    "为什么需要校正": reason_text,
+                    "Original name": origin_name,
+                    "Corrected name": f"{mark}{cand.name}",
+                    "Source": format_source(cand.source),
+                    "Link": cand.link or "(No detail link available)",
+                    "GBIF match type": gbif_match_type,
+                    "GBIF confidence": gbif_confidence,
+                    "GBIF taxonomic status": gbif_status,
+                    "GBIF homonym status": gbif_homonym,
+                    "Reason for review": reason_text,
                 }
             )
             total_candidates += 1
@@ -734,21 +734,21 @@ def main() -> int:
         out_path,
         out_rows,
         fieldnames=[
-            "原始名",
-            "校正后的名字",
-            "来源",
-            "链接",
-            "GBIF匹配类型",
-            "GBIF置信度",
-            "GBIF分类状态",
-            "GBIF重名状态",
-            "为什么需要校正",
+            "Original name",
+            "Corrected name",
+            "Source",
+            "Link",
+            "GBIF match type",
+            "GBIF confidence",
+            "GBIF taxonomic status",
+            "GBIF homonym status",
+            "Reason for review",
         ],
     )
 
-    print(f"[done] 输入问题物种数: {len(grouped)}")
-    print(f"[done] 输出候选行数: {total_candidates}")
-    print(f"[done] 幽灵名终止并打标数: {unresolved_marked}")
+    print(f"[done] Input species requiring review: {len(grouped)}")
+    print(f"[done] Candidate rows written: {total_candidates}")
+    print(f"[done] Potentially invalid names flagged: {unresolved_marked}")
     print(f"[out] {out_path}")
     return 0
 

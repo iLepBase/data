@@ -1,6 +1,6 @@
 """
 Insect Genome Crawler
-爬取 insect-genome.com 网站上指定目(Order)的昆虫基因组数据
+Retrieve insect genome data for a specified order from insect-genome.com.
 """
 
 import csv
@@ -79,7 +79,7 @@ class InsectGenomeCrawler:
         )
 
     def fetch_page(self, page: int = 1, page_size: int = 100) -> dict[str, Any]:
-        """获取指定页的数据"""
+        """Fetch data for the specified page."""
         params = {
             "format": "json",
             "order": self.order,
@@ -91,47 +91,47 @@ class InsectGenomeCrawler:
         return response.json()
 
     def fetch_all_species(self) -> list[dict[str, Any]]:
-        """获取所有物种数据（处理分页）"""
-        print(f"正在获取 Order={self.order} 的物种列表...")
+        """Fetch all species records across all pages."""
+        print(f"Fetching the species list for Order={self.order}...")
         first_page = self.fetch_page(page=1, page_size=100)
         total_count = first_page["count"]
         results = first_page["results"]
 
-        print(f"共 {total_count} 个物种，开始分页获取...")
+        print(f"Found {total_count} species. Fetching the remaining pages...")
 
         page_size = 100
         total_pages = (total_count + page_size - 1) // page_size
 
-        for page in tqdm(range(2, total_pages + 1), desc="获取物种列表"):
+        for page in tqdm(range(2, total_pages + 1), desc="Fetching the species list"):
             try:
                 data = self.fetch_page(page=page, page_size=page_size)
                 results.extend(data["results"])
                 time.sleep(0.1)
             except Exception as e:
-                print(f"获取第 {page} 页时出错: {e}")
+                print(f"Error fetching page {page}: {e}")
                 continue
 
-        print(f"成功获取 {len(results)} 个物种的数据")
+        print(f"Retrieved records for {len(results)} species")
         return results
 
     def get_species_filename(self, species: str | None) -> str:
-        """将物种名转换为URL/文件友好的名字"""
+        """Convert a species name to a URL- and filename-safe form."""
         if not species:
             return "unknown_species"
         return species.strip().replace(" ", "_")
 
     def get_output_name(self, ibg_id: str | None, species: str | None) -> str:
-        """生成输出文件名，优先使用IBG ID"""
+        """Generate an output filename, preferring the IBG ID."""
         if ibg_id:
             return ibg_id
         return self.get_species_filename(species)
 
     def get_record_id(self, ibg_id: str | None, species: str | None) -> str:
-        """生成用于汇总比对的唯一ID"""
+        """Generate a unique ID for summary comparisons."""
         return self.get_output_name(ibg_id, species)
 
     def build_resource_url(self, species_name: str, resource_type: str) -> str:
-        """根据物种名拼接下载URL"""
+        """Build the download URL from the species name."""
         species_filename = self.get_species_filename(species_name)
         suffix = RESOURCE_CONFIG[resource_type]["url_suffix"]
         return f"{BASE_URL}/data/genome/{species_filename}/{species_filename}{suffix}"
@@ -141,12 +141,12 @@ class InsectGenomeCrawler:
         resource_type: str,
         output_name: str,
     ) -> Path:
-        """获取资源输出路径"""
+        """Return the output path for the resource."""
         suffix = RESOURCE_CONFIG[resource_type]["file_suffix"]
         return self.resource_dirs[resource_type] / f"{output_name}{suffix}"
 
     def extract_basic_info(self, species_data: dict[str, Any]) -> dict[str, Any]:
-        """提取物种基本信息"""
+        """Extract basic species metadata."""
         accession = species_data.get("accession")
         data_source = species_data.get("data_source")
 
@@ -173,13 +173,13 @@ class InsectGenomeCrawler:
         }
 
     def save_summary(self, all_species: list[dict[str, Any]]) -> None:
-        """保存所有物种的汇总信息"""
+        """Save summary metadata for all species."""
         summary_path = self.output_dir / "species_summary.json"
         summary_path.write_text(json.dumps(all_species, indent=2, ensure_ascii=False))
-        print(f"汇总信息已保存到: {summary_path}")
+        print(f"Summary saved to: {summary_path}")
 
     def save_csv(self, basic_info_list: list[dict[str, Any]]) -> Path:
-        """保存CSV格式的基本信息"""
+        """Save basic metadata as CSV."""
         csv_path = self.output_dir / "species_info.csv"
         if basic_info_list:
             keys = basic_info_list[0].keys()
@@ -187,11 +187,11 @@ class InsectGenomeCrawler:
                 writer = csv.DictWriter(f, fieldnames=keys)
                 writer.writeheader()
                 writer.writerows(basic_info_list)
-            print(f"CSV信息已保存到: {csv_path}")
+            print(f"CSV saved to: {csv_path}")
         return csv_path
 
     def write_log(self, event: str, **fields: Any) -> None:
-        """写入可追溯的完整下载日志(JSONL)"""
+        """Write a complete, traceable download log in JSONL format."""
         payload = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "run_id": self.run_id,
@@ -202,7 +202,7 @@ class InsectGenomeCrawler:
             f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
     def save_download_report(self, rows: list[dict[str, Any]]) -> Path:
-        """保存下载结果清单"""
+        """Save the download results manifest."""
         if not rows:
             return self.download_report_path
         keys = list(rows[0].keys())
@@ -213,18 +213,18 @@ class InsectGenomeCrawler:
         return self.download_report_path
 
     def load_species_from_csv(self, csv_path: str) -> list[dict[str, str]]:
-        """从CSV加载物种信息（至少需要 ibg_id 和 species）"""
+        """Load species metadata from CSV. The ibg_id and species columns are required."""
         rows: list[dict[str, str]] = []
         path = Path(csv_path)
         if not path.exists():
-            raise FileNotFoundError(f"CSV 文件不存在: {path}")
+            raise FileNotFoundError(f"CSV file not found: {path}")
 
         with open(path, newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
             if not reader.fieldnames:
-                raise ValueError("CSV 文件缺少表头")
+                raise ValueError("CSV file is missing a header")
             if "species" not in reader.fieldnames or "ibg_id" not in reader.fieldnames:
-                raise ValueError("CSV 必须包含 ibg_id 和 species 列")
+                raise ValueError("CSV file must contain the ibg_id and species columns")
 
             for row in reader:
                 species = (row.get("species") or "").strip()
@@ -234,11 +234,11 @@ class InsectGenomeCrawler:
                 rows.append({"species": species, "ibg_id": ibg_id})
 
         if not rows:
-            raise ValueError("CSV 中未找到有效物种记录")
+            raise ValueError("No valid species records found in the CSV file")
         return rows
 
     def validate_binary_header(self, path: Path, min_bytes: int) -> tuple[bool, str]:
-        """对二进制或压缩文件做基础校验"""
+        """Perform basic validation of a binary or compressed file."""
         try:
             size_bytes = path.stat().st_size
         except FileNotFoundError:
@@ -258,7 +258,7 @@ class InsectGenomeCrawler:
         return True, "ok"
 
     def validate_gff_file(self, path: Path) -> tuple[bool, str]:
-        """二次校验GFF3文件（header/数据行 + 行数 + 大小）"""
+        """Check the GFF3 header, data rows, line count, and file size."""
         try:
             size_bytes = path.stat().st_size
         except FileNotFoundError:
@@ -305,7 +305,7 @@ class InsectGenomeCrawler:
         return True, "ok"
 
     def validate_fasta_file(self, path: Path) -> tuple[bool, str]:
-        """校验FASTA文件"""
+        """Validate a FASTA file."""
         try:
             size_bytes = path.stat().st_size
         except FileNotFoundError:
@@ -342,7 +342,7 @@ class InsectGenomeCrawler:
         return True, "ok"
 
     def validate_downloaded_file(self, resource_type: str, path: Path) -> tuple[bool, str]:
-        """按资源类型选择校验逻辑"""
+        """Select the validation checks for the resource type."""
         if resource_type == "gff3":
             return self.validate_gff_file(path)
         if resource_type in {"protein", "cds"}:
@@ -362,7 +362,7 @@ class InsectGenomeCrawler:
         attempts: int,
         http_status: int | str,
     ) -> dict[str, Any]:
-        """构建下载报告行"""
+        """Build a download report row."""
         record_id = self.get_record_id(ibg_id, species_name)
         size_bytes = output_path.stat().st_size if output_path.exists() else ""
         return {
@@ -391,7 +391,7 @@ class InsectGenomeCrawler:
         total: int,
         retry_count: int = 3,
     ) -> dict[str, Any]:
-        """下载单个资源文件（串行）"""
+        """Download a single resource file."""
         resource_label = RESOURCE_CONFIG[resource_type]["label"]
         species_filename = self.get_species_filename(species_name)
         output_name = self.get_output_name(ibg_id, species_name)
@@ -400,7 +400,7 @@ class InsectGenomeCrawler:
         output_path = self.get_output_path(resource_type, output_name)
         display_name = f"{output_name} ({species_name})" if ibg_id else species_name
 
-        print(f"\n[{index}/{total}] 正在下载 {resource_label}: {display_name}")
+        print(f"\n[{index}/{total}] Downloading {resource_label}: {display_name}")
         print(f"    URL: {url}")
 
         self.write_log(
@@ -419,7 +419,7 @@ class InsectGenomeCrawler:
             is_valid, reason = self.validate_downloaded_file(resource_type, output_path)
             if is_valid:
                 size_mb = output_path.stat().st_size / 1024 / 1024
-                print(f"    已存在且有效，跳过 ({size_mb:.2f} MB)")
+                print(f"    Skipping existing valid file ({size_mb:.2f} MB)")
                 self.write_log(
                     "resource_skipped_existing",
                     resource_type=resource_type,
@@ -443,7 +443,7 @@ class InsectGenomeCrawler:
                     attempts=0,
                     http_status=200,
                 )
-            print(f"    已存在但校验失败({reason})，重新下载")
+            print(f"    Existing file failed validation ({reason}); downloading again")
             self.write_log(
                 "resource_existing_invalid",
                 resource_type=resource_type,
@@ -463,7 +463,7 @@ class InsectGenomeCrawler:
             tmp_path = output_path.with_name(output_path.name + ".part")
             tmp_path.unlink(missing_ok=True)
             try:
-                print(f"    尝试 {attempt}/{retry_count}...", end=" ", flush=True)
+                print(f"    Attempt {attempt}/{retry_count}...", end=" ", flush=True)
                 self.write_log(
                     "resource_attempt_started",
                     resource_type=resource_type,
@@ -490,7 +490,7 @@ class InsectGenomeCrawler:
                         if is_valid:
                             tmp_path.replace(output_path)
                             size_mb = bytes_written / 1024 / 1024
-                            print(f"成功 ({size_mb:.2f} MB)")
+                            print(f"Success ({size_mb:.2f} MB)")
                             self.write_log(
                                 "resource_download_succeeded",
                                 resource_type=resource_type,
@@ -518,7 +518,7 @@ class InsectGenomeCrawler:
 
                         tmp_path.unlink(missing_ok=True)
                         last_reason = f"validation_failed:{reason}"
-                        print(f"失败 - 校验未通过({reason})")
+                        print(f"Failed: validation did not pass ({reason})")
                         self.write_log(
                             "resource_validation_failed",
                             resource_type=resource_type,
@@ -532,14 +532,14 @@ class InsectGenomeCrawler:
                             reason=reason,
                         )
                         if attempt < retry_count:
-                            print("    等待 2 秒后重试...")
+                            print("    Retrying in 2 seconds...")
                             time.sleep(2)
                             continue
                         break
 
                     if response.status_code in (429, 503):
                         last_reason = f"http_{response.status_code}_rate_limited"
-                        print(f"速率限制 (HTTP {response.status_code})")
+                        print(f"Rate limit reached (HTTP {response.status_code})")
                         self.write_log(
                             "resource_rate_limited",
                             resource_type=resource_type,
@@ -552,14 +552,14 @@ class InsectGenomeCrawler:
                         )
                         if attempt < retry_count:
                             wait_time = 3 * attempt
-                            print(f"    等待 {wait_time} 秒后重试...")
+                            print(f"    Retrying in {wait_time} seconds...")
                             time.sleep(wait_time)
                             continue
-                        print(f"失败 - HTTP {response.status_code} (速率限制)")
+                        print(f"Failed: HTTP {response.status_code} (rate limit)")
                         break
 
                     last_reason = f"http_{response.status_code}"
-                    print(f"失败 - HTTP {response.status_code}")
+                    print(f"Failed: HTTP {response.status_code}")
                     self.write_log(
                         "resource_http_failed",
                         resource_type=resource_type,
@@ -576,8 +576,8 @@ class InsectGenomeCrawler:
                 tmp_path.unlink(missing_ok=True)
                 last_reason = f"{type(e).__name__}:{str(e)[:120]}"
                 if attempt < retry_count:
-                    print(f"异常 - {type(e).__name__}: {str(e)[:50]}")
-                    print("    等待 2 秒后重试...")
+                    print(f"Error: {type(e).__name__}: {str(e)[:50]}")
+                    print("    Retrying in 2 seconds...")
                     self.write_log(
                         "resource_exception_retry",
                         resource_type=resource_type,
@@ -590,7 +590,7 @@ class InsectGenomeCrawler:
                     )
                     time.sleep(2)
                     continue
-                print(f"失败 - {type(e).__name__}: {str(e)[:50]}")
+                print(f"Failed: {type(e).__name__}: {str(e)[:50]}")
                 self.write_log(
                     "resource_exception_failed",
                     resource_type=resource_type,
@@ -628,7 +628,7 @@ class InsectGenomeCrawler:
         )
 
     def collect_file_record_ids(self, resource_type: str) -> list[str]:
-        """从磁盘收集某类资源的record_id"""
+        """Collect record IDs for the specified resource type from disk."""
         suffix = RESOURCE_CONFIG[resource_type]["file_suffix"]
         ids = []
         for path in self.resource_dirs[resource_type].iterdir():
@@ -642,7 +642,7 @@ class InsectGenomeCrawler:
         report_rows: list[dict[str, Any]],
         resource_types: list[str],
     ) -> dict[str, Any]:
-        """生成类似 gff_report_species_comparison.json 的汇总"""
+        """Build a summary in the format of gff_report_species_comparison.json."""
         species_ids = [
             self.get_record_id(row.get("ibg_id"), row.get("species")) for row in species_rows
         ]
@@ -779,7 +779,7 @@ class InsectGenomeCrawler:
         report_rows: list[dict[str, Any]],
         resource_types: list[str],
     ) -> Path:
-        """保存下载汇总比对JSON"""
+        """Save the download comparison summary as JSON."""
         comparison = self.build_download_comparison(
             species_rows=species_rows,
             report_rows=report_rows,
@@ -797,16 +797,16 @@ class InsectGenomeCrawler:
         species_for_download: list[tuple[str, str | None]],
         resource_types: list[str],
     ) -> dict[str, int]:
-        """串行下载所有资源文件"""
+        """Download all resource files sequentially."""
         total_tasks = len(species_for_download) * len(resource_types)
-        print(f"\n开始下载 {len(species_for_download)} 个物种的 {len(resource_types)} 类资源...")
+        print(f"\nDownloading {len(resource_types)} resource types for {len(species_for_download)} species...")
         print("=" * 60)
-        print("模式: 串行下载（更稳定）")
-        print("资源类型: " + ", ".join(RESOURCE_CONFIG[rt]["label"] for rt in resource_types))
+        print("Mode: sequential downloads for improved reliability")
+        print("Resource types: " + ", ".join(RESOURCE_CONFIG[rt]["label"] for rt in resource_types))
         if self.proxy:
-            print(f"使用代理: {self.proxy}")
+            print(f"Using proxy: {self.proxy}")
         print(
-            f"校验阈值: gff_min_bytes={self.min_gff_bytes}, "
+            f"Validation thresholds: gff_min_bytes={self.min_gff_bytes}, "
             f"gff_min_lines={self.min_gff_lines}, sequence_min_bytes={self.min_sequence_bytes}"
         )
         print("=" * 60)
@@ -855,38 +855,38 @@ class InsectGenomeCrawler:
         reason_counter = Counter(row["reason"] for row in failed_rows)
 
         print("\n" + "=" * 60)
-        print("下载完成！")
-        print(f"总任务数: {len(report_rows)}")
-        print(f"成功: {len(success_rows)}")
-        print(f"失败: {len(failed_rows)}")
+        print("Downloads complete!")
+        print(f"Total tasks: {len(report_rows)}")
+        print(f"Succeeded: {len(success_rows)}")
+        print(f"Failed: {len(failed_rows)}")
 
         for resource_type in resource_types:
             label = RESOURCE_CONFIG[resource_type]["label"]
             print(
-                f"  {label}: 成功 {success_by_resource.get(resource_type, 0)} / "
-                f"失败 {failed_by_resource.get(resource_type, 0)}"
+                f"  {label}: {success_by_resource.get(resource_type, 0)} succeeded / "
+                f"{failed_by_resource.get(resource_type, 0)} failed"
             )
 
         if failed_rows:
-            print("\n失败原因统计:")
+            print("\nFailures by reason:")
             for reason, count in reason_counter.most_common():
-                print(f"  {reason}: {count} 个")
+                print(f"  {reason}: {count}")
 
-            print("\n失败任务 (前20个):")
+            print("\nFailed tasks (first 20):")
             for row in failed_rows[:20]:
                 print(
                     f"  - {row['resource_label']} | {row['record_id']} | "
                     f"{row['species']} | {row['reason']}"
                 )
             if len(failed_rows) > 20:
-                print(f"  ... 还有 {len(failed_rows) - 20} 个")
+                print(f"  ... and {len(failed_rows) - 20} more")
 
-        print(f"\n下载清单已保存到: {report_path}")
-        print(f"下载日志已追加到: {self.download_log_path}")
-        print(f"下载汇总已保存到: {comparison_path}")
+        print(f"\nDownload manifest saved to: {report_path}")
+        print(f"Download log entries appended to: {self.download_log_path}")
+        print(f"Download summary saved to: {comparison_path}")
         for resource_type in resource_types:
             print(
-                f"{RESOURCE_CONFIG[resource_type]['label']} 文件目录: "
+                f"{RESOURCE_CONFIG[resource_type]['label']} file directory: "
                 f"{self.resource_dirs[resource_type].absolute()}"
             )
 
@@ -909,7 +909,7 @@ class InsectGenomeCrawler:
         download_cds: bool = True,
         csv_path: str | None = None,
     ) -> None:
-        """运行爬虫"""
+        """Run the crawler."""
         if csv_path:
             self.species_list_path = Path(csv_path)
             self.species_list_source = "input_csv"
@@ -917,7 +917,7 @@ class InsectGenomeCrawler:
             species_for_download = [
                 (row["species"], row.get("ibg_id") or None) for row in species_rows
             ]
-            print(f"使用CSV物种列表: {csv_path}")
+            print(f"Using species list from CSV: {csv_path}")
         else:
             raw_species_list = self.fetch_all_species()
             species_rows = []
@@ -944,79 +944,79 @@ class InsectGenomeCrawler:
             resource_types.append("cds")
 
         if resource_types:
-            print(f"\n有效物种数: {len(species_for_download)}/{len(species_rows)}")
+            print(f"\nValid species records: {len(species_for_download)}/{len(species_rows)}")
             self.download_all_resources(
                 species_rows=species_rows,
                 species_for_download=species_for_download,
                 resource_types=resource_types,
             )
         else:
-            print("未选择任何下载资源，已仅输出物种基础信息。")
+            print("No download resources selected. Only basic species metadata was written.")
 
     def close(self) -> None:
-        """关闭HTTP客户端"""
+        """Close the HTTP client."""
         self.client.close()
 
 
 def main():
-    """主函数"""
+    """Run the command-line interface."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="爬取昆虫基因组数据")
+    parser = argparse.ArgumentParser(description="Retrieve insect genome data")
     parser.add_argument(
         "--order",
         default="Lepidoptera",
-        help="要爬取的昆虫目(Order)，默认为Lepidoptera（鳞翅目）",
+        help="Insect order to retrieve (default: Lepidoptera)",
     )
     parser.add_argument(
         "--output-dir",
         default="data",
-        help="输出目录，默认为data",
+        help="Output directory (default: data)",
     )
     parser.add_argument(
         "--no-gff",
         action="store_true",
-        help="不下载GFF3文件",
+        help="Skip GFF3 downloads",
     )
     parser.add_argument(
         "--no-protein",
         "--no-genome",
         dest="no_protein",
         action="store_true",
-        help="不下载Protein文件（兼容旧参数 --no-genome）",
+        help="Skip protein downloads (--no-genome is retained as an alias)",
     )
     parser.add_argument(
         "--no-cds",
         action="store_true",
-        help="不下载CDS文件",
+        help="Skip CDS downloads",
     )
     parser.add_argument(
         "--proxy",
         default=None,
-        help="HTTP代理地址，如: http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+        help="HTTP proxy address, for example http://127.0.0.1:7890 or socks5://127.0.0.1:1080",
     )
     parser.add_argument(
         "--csv",
         default=None,
-        help="从CSV读取物种列表（需包含 ibg_id 和 species 列）",
+        help="Read species from a CSV file with ibg_id and species columns",
     )
     parser.add_argument(
         "--min-gff-bytes",
         type=int,
         default=10_240,
-        help="GFF3文件最小字节数阈值（低于则重试），默认 10240",
+        help="Minimum GFF3 file size in bytes before retrying (default: 10240)",
     )
     parser.add_argument(
         "--min-gff-lines",
         type=int,
         default=10,
-        help="GFF3文件最小行数阈值（低于则重试），默认 10",
+        help="Minimum GFF3 line count before retrying (default: 10)",
     )
     parser.add_argument(
         "--min-sequence-bytes",
         type=int,
         default=1_024,
-        help="Protein/CDS 文件最小字节数阈值（低于则重试），默认 1024",
+        help="Minimum protein or CDS file size in bytes before retrying (default: 1024)",
     )
 
     args = parser.parse_args()

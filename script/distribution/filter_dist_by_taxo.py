@@ -133,6 +133,9 @@ def load_taxo_species_map(
         for raw_line in handle:
             stats["taxo_rows_total"] += 1
             row = split_tsv_line(raw_line)
+            status_index = index_map.get("resolution_status")
+            if status_index is not None and status_index < len(row) and row[status_index] not in {"", "resolved"}:
+                continue
             origin_species = normalize_species_name(
                 row[index_map["origin Species"]] if index_map["origin Species"] < len(row) else ""
             )

@@ -116,20 +116,23 @@ def load_taxo_species_map(taxo_tsv: Path) -> dict[str, str]:
             raise ValueError(f"Missing required columns in {taxo_tsv}: {', '.join(missing)}")
 
         for row in reader:
+            if row.get("resolution_status") and row["resolution_status"] != "resolved":
+                continue
             origin_species = normalize_species_name(row.get("origin Species"))
             canonical_species = normalize_species_name(row.get("species")) or origin_species
             if canonical_species is None:
                 continue
-            if origin_species is not None:
-                if origin_species in ambiguous_names:
+            aliases = [origin_species, canonical_species]
+            aliases.extend(item["name"] for item in json.loads(row.get("synonyms") or "[]"))
+            for alias in aliases:
+                if alias is None or alias in ambiguous_names:
                     continue
-                previous = species_map.get(origin_species)
+                previous = species_map.get(alias)
                 if previous is not None and previous != canonical_species:
-                    species_map.pop(origin_species, None)
-                    ambiguous_names.add(origin_species)
+                    species_map.pop(alias, None)
+                    ambiguous_names.add(alias)
                     continue
-                species_map[origin_species] = canonical_species
-            species_map.setdefault(canonical_species, canonical_species)
+                species_map[alias] = canonical_species
 
     return species_map
 
@@ -152,9 +155,6 @@ def resolve_taxo_species(organism_name: str | None, taxo_species_map: dict[str, 
     exact = taxo_species_map.get(normalized)
     if exact is not None:
         return exact
-    parts = normalized.split()
-    if len(parts) >= 3:
-        return taxo_species_map.get(" ".join(parts[:2]))
     return None
 
 
@@ -165,7 +165,6 @@ def build_transcriptome_record(
     record = OrderedDict(
         (field, normalize_transcriptome_field(field, row.get(field)))
         for field in fieldnames
-        if field != "Organism Name"
     )
     insert_after = "Sample Accession"
     enriched = OrderedDict()

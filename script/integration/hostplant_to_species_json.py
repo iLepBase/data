@@ -260,6 +260,8 @@ def load_taxonomy_mappings(
     with taxonomy_tsv.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         for row in reader:
+            if row.get("resolution_status") and row["resolution_status"] != "resolved":
+                continue
             normalized = normalize_taxo_row(row)
             origin_species = normalized.get("origin_species")
             target_species = resolve_species_name(normalized)

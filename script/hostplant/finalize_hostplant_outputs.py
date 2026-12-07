@@ -12,7 +12,10 @@ from collections import Counter
 from pathlib import Path
 
 
-UNRESOLVED_TAG = "[Unresolved: Possible Nomen nudum / Typo]（未解决：疑似裸名或拼写错误）"
+UNRESOLVED_TAGS = (
+    "[Unresolved: Possible nomen nudum or typo]",
+    "[Unresolved: Possible Nomen nudum / Typo]（未解决：疑似裸名或拼写错误）",
+)
 CLEAN_BLOCK_NOTES = {"review_needed", "no_match"}
 
 
@@ -104,15 +107,20 @@ def is_clean_genus_row(row: dict[str, str]) -> bool:
     return bool(s(row.get("genuis"))) and not s(row.get("species"))
 
 
+def corrected_name(row: dict[str, str]) -> str:
+    return s(row.get("Corrected name", row.get("校正后的名字")))
+
+
 def is_review_none_row(row: dict[str, str]) -> bool:
-    return UNRESOLVED_TAG in s(row.get("校正后的名字"))
+    name = corrected_name(row)
+    return any(tag in name for tag in UNRESOLVED_TAGS)
 
 
 def is_review_genus_row(row: dict[str, str]) -> bool:
-    name = s(row.get("校正后的名字"))
+    name = corrected_name(row)
     if not name or is_review_none_row(row):
         return False
-    if "（仅属级候选）" in name:
+    if "(genus-level candidate only)" in name or "（仅属级候选）" in name:
         return True
     return len(name.split()) == 1
 

@@ -72,6 +72,8 @@ def normalize_row(row: dict[str, str]) -> dict[str, str | None]:
 
 
 def resolve_species_name(row: dict[str, str | None]) -> str | None:
+    if row.get("resolution_status") and row["resolution_status"] != "resolved":
+        return None
     return row.get("species") or row.get("origin_species")
 
 
@@ -145,6 +147,16 @@ def build_species_document(
     return OrderedDict(
         [
             ("species", species_name),
+            ("original_names", unique_values(records, "origin_species")),
+            ("name_mappings", [
+                {
+                    **record,
+                    "resolution_status": record.get("resolution_status") or "legacy_unverified",
+                    "synonyms": json.loads(record.get("synonyms") or "[]"),
+                    "name_evidence": json.loads(record.get("name_evidence") or "[]"),
+                }
+                for record in records
+            ]),
             ("record_count", len(records)),
             ("taxonomy", taxonomy),
             ("authority", collapse_values(unique_values(records, "authority"))),

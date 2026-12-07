@@ -19,53 +19,53 @@ IBG_ID_PATTERN = re.compile(r"(IBG_\d+)", re.IGNORECASE)
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="根据 InsectBase genome 详情页 URL 或 IBG ID 下载 whole genome 文件"
+        description="Download whole-genome files from InsectBase genome detail URLs or IBG IDs"
     )
     parser.add_argument(
         "targets",
         nargs="*",
-        help="一个或多个 IBG ID，或 https://www.insect-genome.com/genome/IBG_xxxxx 形式的 URL",
+        help="One or more IBG IDs or URLs of the form https://www.insect-genome.com/genome/IBG_xxxxx",
     )
     parser.add_argument(
         "--input-file",
-        help="可选，文本文件；每行一个 IBG ID 或详情页 URL，支持空行和 # 注释",
+        help="Optional text file with one IBG ID or detail page URL per line. Blank lines and # comments are allowed.",
     )
     parser.add_argument(
         "--output-dir",
         default="data/genome_whole",
-        help="输出目录，默认 data/genome_whole",
+        help="Output directory (default: data/genome_whole)",
     )
     parser.add_argument(
         "--proxy",
-        help="HTTP 或 SOCKS 代理，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+        help="HTTP or SOCKS proxy, for example http://127.0.0.1:7890 or socks5://127.0.0.1:1080",
     )
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="如果目标文件已存在则覆盖重下",
+        help="Download again and overwrite an existing destination file",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="只解析物种信息、下载 URL 和输出文件名，不实际下载文件",
+        help="Resolve species metadata, download URLs, and output filenames without downloading files",
     )
     parser.add_argument(
         "--timeout",
         type=float,
         default=180.0,
-        help="单次请求超时时间（秒），默认 180",
+        help="Timeout per request in seconds (default: 180)",
     )
     parser.add_argument(
         "--chunk-size",
         type=int,
         default=1024 * 1024,
-        help="流式下载分块大小（字节），默认 1048576",
+        help="Streaming download chunk size in bytes (default: 1048576)",
     )
     parser.add_argument(
         "--min-bytes",
         type=int,
         default=1024,
-        help="下载完成后的最小文件大小校验阈值，默认 1024",
+        help="Minimum valid file size in bytes after download (default: 1024)",
     )
     return parser.parse_args()
 
@@ -77,7 +77,7 @@ def normalize_species_filename(species_name: str) -> str:
 def extract_ibg_id(raw_value: str) -> str:
     match = IBG_ID_PATTERN.search(raw_value.strip())
     if not match:
-        raise ValueError(f"无法从输入中解析 IBG ID: {raw_value}")
+        raise ValueError(f"Could not parse an IBG ID from the input: {raw_value}")
     return match.group(1).upper()
 
 
@@ -86,7 +86,7 @@ def load_targets(cli_targets: list[str], input_file: str | None) -> list[str]:
     if input_file:
         path = Path(input_file)
         if not path.exists():
-            raise FileNotFoundError(f"输入文件不存在: {path}")
+            raise FileNotFoundError(f"Input file not found: {path}")
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
@@ -94,7 +94,7 @@ def load_targets(cli_targets: list[str], input_file: str | None) -> list[str]:
             raw_targets.append(line)
 
     if not raw_targets:
-        raise ValueError("请至少提供一个 IBG ID、详情页 URL，或使用 --input-file")
+        raise ValueError("Provide at least one IBG ID or detail page URL, or use --input-file")
 
     seen: set[str] = set()
     normalized_targets: list[str] = []
@@ -120,7 +120,7 @@ def fetch_species_name(client: httpx.Client, ibg_id: str) -> str:
     data = response.json()
     species_name = str(data.get("species") or "").strip()
     if not species_name:
-        raise ValueError(f"{ibg_id} 的详情接口返回里缺少 species 字段")
+        raise ValueError(f"The detail response for {ibg_id} is missing the species field")
     return species_name
 
 
@@ -209,7 +209,7 @@ def main() -> int:
     try:
         ibg_ids = load_targets(args.targets, args.input_file)
     except Exception as exc:
-        print(f"参数错误: {exc}", file=sys.stderr)
+        print(f"Argument error: {exc}", file=sys.stderr)
         return 2
 
     output_dir = Path(args.output_dir)
@@ -223,30 +223,30 @@ def main() -> int:
 
     try:
         jobs = iter_download_jobs(client, ibg_ids)
-        print(f"共解析到 {len(jobs)} 个目标")
+        print(f"Resolved {len(jobs)} download targets")
         for job in jobs:
             print(
                 f"- {job['ibg_id']} -> {job['species_name']} -> {job['download_url']} -> {job['filename']}"
             )
 
         if args.dry_run:
-            print("\n已启用 --dry-run，不执行实际下载。")
+            print("\nDry run enabled. No files will be downloaded.")
             return 0
 
         failed = 0
         for index, job in enumerate(jobs, start=1):
             output_path = output_dir / job["filename"]
             print(f"\n[{index}/{len(jobs)}] {job['ibg_id']} | {job['species_name']}")
-            print(f"详情页: {job['detail_page_url']}")
-            print(f"下载链接: {job['download_url']}")
-            print(f"输出文件: {output_path}")
+            print(f"Detail page: {job['detail_page_url']}")
+            print(f"Download URL: {job['download_url']}")
+            print(f"Output file: {output_path}")
 
             if output_path.exists() and not args.overwrite:
                 is_valid, reason = validate_downloaded_file(output_path, args.min_bytes)
                 if is_valid:
-                    print("文件已存在且校验通过，跳过下载。")
+                    print("Skipping existing file that passed validation.")
                     continue
-                print(f"已存在文件校验失败（{reason}），将重新下载。")
+                print(f"Existing file failed validation ({reason}); downloading again.")
                 output_path.unlink()
 
             try:
@@ -259,17 +259,17 @@ def main() -> int:
                 is_valid, reason = validate_downloaded_file(output_path, args.min_bytes)
                 if not is_valid:
                     output_path.unlink(missing_ok=True)
-                    raise RuntimeError(f"下载完成但校验失败: {reason}")
-                print("下载成功。")
+                    raise RuntimeError(f"Download completed but validation failed: {reason}")
+                print("Download succeeded.")
             except Exception as exc:
                 failed += 1
-                print(f"下载失败: {exc}", file=sys.stderr)
+                print(f"Download failed: {exc}", file=sys.stderr)
 
         if failed:
-            print(f"\n完成，但有 {failed} 个目标下载失败。", file=sys.stderr)
+            print(f"\nFinished with {failed} failed downloads.", file=sys.stderr)
             return 1
 
-        print(f"\n全部完成，文件已保存到: {output_dir.resolve()}")
+        print(f"\nAll downloads finished. Files saved to: {output_dir.resolve()}")
         return 0
     finally:
         client.close()

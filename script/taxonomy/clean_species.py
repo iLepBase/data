@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import html
+import hashlib
 import json
 import os
 import random
@@ -31,9 +32,13 @@ from openpyxl import load_workbook
 
 
 # =========================
-# 输出列与固定配置
+# Output columns and fixed settings
 # =========================
 
+AUDIT_COLUMNS = [
+    "resolution_status", "match_type", "matched_name", "matched_rank", "matched_id",
+    "accepted_name", "accepted_id", "synonyms", "name_evidence", "resolved_at",
+]
 EXPECTED_COLUMNS = [
     "origin Species",
     "family",
@@ -49,7 +54,7 @@ EXPECTED_COLUMNS = [
     "source",
     "source link",
     "note",
-]
+] + AUDIT_COLUMNS
 INPUT_COLUMN_ALIASES = {
     "source": ["source (ncbi gbif)"],
 }
@@ -63,9 +68,9 @@ GBIF_SPECIES_URL = "https://api.gbif.org/v1/species/{usage_key}"
 INAT_AUTOCOMPLETE_URL = "https://api.inaturalist.org/v1/taxa/autocomplete"
 INAT_TAXA_URL = "https://api.inaturalist.org/v1/taxa/{taxon_id}"
 INAT_LEPIDOPTERA_TAXON_ID = 47157
-DEFAULT_NCBI_API_KEY = os.environ.get("NCBI_API_KEY", "")
+DEFAULT_NCBI_API_KEY = ""
 
-# 多个 review 事件同时存在时，优先采用更接近最终人工判断的那条。
+# When multiple review events exist, prefer the one closest to the final manual decision.
 REVIEW_STAGE_PRIORITY = {
     "gbif_species": 1,
     "inat_species": 2,
@@ -84,20 +89,20 @@ REVIEW_OUTPUT_COLUMNS = [
     "source",
     "source link",
     "note",
-]
+] + AUDIT_COLUMNS + ["review_reason", "recommended_candidate", "recommended_link"]
 REVIEW_BUCKET_LABELS = {
-    "review_subfamily": "亚科待补",
-    "review_genus": "物种待定",
-    "review_none": "完全未定",
+    "review_subfamily": "Subfamily pending",
+    "review_genus": "Species unresolved",
+    "review_none": "Unresolved",
 }
 
 
 # =========================
-# 基础文本工具
+# Basic text utilities
 # =========================
 
 def now_iso() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S")
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def norm_space(text: str) -> str:
@@ -153,7 +158,25 @@ def first_token(text: str) -> str:
 
 
 def has_dotted_species_marker(text: str) -> bool:
-    return "." in norm_space(text)
+    return bool(re.search(r"(?:^|\s)(?:sp|spp|cf|aff|nr)\.?($|\s)|\b(?:unidentified|uncultured|complex|sensu|auct|non|nec)\b", text, re.I))
+
+
+def scientific_name(text: str) -> str:
+    """Keep a binomial/trinomial, excluding authorship and rank markers."""
+    tokens = norm_space(text).split()
+    if len(tokens) < 2 or not re.fullmatch(r"[a-z][a-z-]+", tokens[1]):
+        return norm_space(text)
+    name = tokens[:2]
+    tail = tokens[2:]
+    if tail and tail[0].lower() in {"subsp.", "ssp.", "var.", "forma", "f."}:
+        tail = tail[1:]
+    if tail and re.fullmatch(r"[a-z][a-z-]+", tail[0]) and tail[0] not in {"sensu", "auct", "non", "nec"}:
+        name.append(tail[0])
+    return " ".join(name)
+
+
+def same_name(left: str, right: str) -> bool:
+    return norm_lower(scientific_name(left)) == norm_lower(scientific_name(right))
 
 
 def strip_scientific_name_prefix(text: str, scientific_name: str) -> str:
@@ -256,7 +279,7 @@ def merge_link_values(*values: str) -> str:
 
 
 # =========================
-# Review 输出辅助
+# Review output helpers
 # =========================
 
 def review_stage_source(stage: str) -> str:
@@ -349,6 +372,7 @@ def build_review_context(
             bucket,
             primary.reason if primary else "",
         ),
+        "review_reason": primary.reason if primary else "",
         "review_recommended_candidate": to_str(recommended.get("name")),
         "review_recommended_link": to_str(recommended.get("link")),
     }
@@ -356,6 +380,7 @@ def build_review_context(
 
 def build_review_output_row(row: dict[str, str], context: dict[str, str]) -> dict[str, str]:
     return {
+        **{key: to_str(row.get(key)) for key in AUDIT_COLUMNS},
         "origin Species": to_str(row.get("origin Species")),
         "family": to_str(row.get("family")),
         "fid": to_str(row.get("fid")),
@@ -364,148 +389,15 @@ def build_review_output_row(row: dict[str, str], context: dict[str, str]) -> dic
         "species": to_str(row.get("species")),
         "source": to_str(row.get("source")),
         "source link": to_str(row.get("source link")),
-        "note": to_str(context.get("review_reason_human")),
+        "note": append_note(row.get("note", ""), to_str(context.get("review_reason_human"))),
+        "review_reason": to_str(context.get("review_reason")) or to_str(context.get("review_reason_human")),
+        "recommended_candidate": to_str(context.get("review_recommended_candidate")),
+        "recommended_link": to_str(context.get("review_recommended_link")),
     }
 
 
 def build_review_none_output_row(row: dict[str, str], context: dict[str, str]) -> dict[str, str]:
-    return {
-        "origin Species": to_str(row.get("origin Species")),
-        "family": to_str(row.get("family")),
-        "fid": to_str(row.get("fid")),
-        "subfamliy": to_str(row.get("subfamliy")),
-        "genuis": to_str(row.get("genuis")),
-        "species": to_str(row.get("species")),
-        "source": to_str(row.get("source")),
-        "source link": to_str(row.get("source link")),
-        "note": to_str(context.get("review_reason_human")),
-    }
-
-
-def build_recommended_taxonomy_fill(
-    primary_review: "ReviewItem" | None,
-    ncbi: "NCBIClient",
-    gbif: "GBIFClient",
-    inat: "INaturalistClient",
-) -> dict[str, str]:
-    if primary_review is None:
-        return {}
-
-    recommended = parse_review_recommended_candidate(
-        primary_review.recommended_candidate,
-        primary_review.stage,
-        primary_review.source_links,
-    )
-    source = norm_lower(recommended.get("source", ""))
-    candidate_id = to_str(recommended.get("candidate_id"))
-    if not source or not candidate_id:
-        return {}
-
-    try:
-        if source == "gbif":
-            payload = gbif.fetch_species(candidate_id)
-            species_name = (
-                to_str(payload.get("species"))
-                or to_str(payload.get("canonicalName"))
-                or parse_binomial(to_str(payload.get("scientificName")))
-            )
-            return {
-                "family": to_str(payload.get("family")),
-                "fid": to_str(payload.get("familyKey")),
-                "subfamliy": to_str(payload.get("subfamily")),
-                "sfid": to_str(payload.get("subfamilyKey")),
-                "genuis": to_str(payload.get("genus")),
-                "gid": to_str(payload.get("genusKey")),
-                "species": species_name,
-                "sid": to_str(payload.get("speciesKey") or payload.get("key")),
-                "source": "gbif",
-                "source link": candidate_link("gbif", candidate_id),
-            }
-
-        if source in {"inat", "inaturalist"}:
-            taxon = inat.fetch_taxon(candidate_id)
-            if not taxon or not inat._is_lepidoptera_taxon(taxon):
-                return {}
-            family, fid = TaxonomyResolver._extract_inat_rank(taxon, "family")
-            subfamily, sfid = TaxonomyResolver._extract_inat_rank(taxon, "subfamily")
-            genus, gid = TaxonomyResolver._extract_inat_rank(taxon, "genus")
-            return {
-                "family": family or "",
-                "fid": fid or "",
-                "subfamliy": subfamily or "",
-                "sfid": sfid or "",
-                "genuis": genus or "",
-                "gid": gid or "",
-                "species": to_str(taxon.get("name")),
-                "sid": candidate_id,
-                "source": "inaturalist",
-                "source link": candidate_link("inaturalist", candidate_id),
-            }
-
-        if source == "ncbi":
-            taxa = ncbi.fetch_taxa([candidate_id])
-            if not taxa:
-                return {}
-            taxon = taxa[0]
-            rank = norm_lower(taxon.get("rank", ""))
-            family, fid = ncbi.extract_rank(taxon, "family")
-            subfamily, _ = ncbi.extract_rank(taxon, "subfamily")
-            subfamily, sfid = ncbi.extract_rank(taxon, "subfamily")
-            genus, gid = ncbi.extract_rank(taxon, "genus")
-            species_name = to_str(taxon.get("scientific_name")) if rank == "species" else ""
-            genus_name = to_str(taxon.get("scientific_name")) if rank == "genus" else (genus or "")
-            return {
-                "family": family or "",
-                "fid": fid or "",
-                "subfamliy": subfamily or "",
-                "sfid": sfid or "",
-                "genuis": genus_name,
-                "gid": gid or "",
-                "species": species_name,
-                "sid": candidate_id if rank == "species" else "",
-                "source": "ncbi",
-                "source link": candidate_link("ncbi", candidate_id),
-            }
-    except Exception:  # noqa: BLE001
-        return {}
-
-    return {}
-
-
-def enrich_review_row_with_recommendation(
-    row: dict[str, str],
-    reviews: list["ReviewItem"],
-    ncbi: "NCBIClient",
-    gbif: "GBIFClient",
-    inat: "INaturalistClient",
-) -> dict[str, str]:
-    primary_review = select_primary_review(reviews)
-    candidate_fill = build_recommended_taxonomy_fill(primary_review, ncbi=ncbi, gbif=gbif, inat=inat)
-    if not candidate_fill:
-        return row
-
-    out = dict(row)
-    for col in [
-        "family",
-        "fid",
-        "subfamliy",
-        "sfid",
-        "genuis",
-        "gid",
-        "species",
-        "sid",
-        "source",
-        "source link",
-    ]:
-        if not to_str(out.get(col)) and to_str(candidate_fill.get(col)):
-            out[col] = to_str(candidate_fill[col])
-    return out
-
-
-def normalize_promoted_clean_row(row: dict[str, str]) -> dict[str, str]:
-    out = dict(row)
-    out["note"] = remove_notes(out.get("note", ""), "no_match", "review_needed")
-    return out
+    return build_review_output_row(row, context)
 
 
 def build_subfamily_review_items(
@@ -515,7 +407,7 @@ def build_subfamily_review_items(
 ) -> list["ReviewItem"]:
     if reviews:
         return reviews
-    # 物种已定但亚科最终仍为空时，补一条简洁的 review 原因。
+    # Add a brief review reason when the species was resolved but the subfamily is still missing.
     return [
         ReviewItem(
             origin_species=origin_species,
@@ -531,7 +423,7 @@ def build_subfamily_review_items(
 
 
 # =========================
-# 数据结构与网络层
+# Data structures and network access
 # =========================
 
 @dataclass
@@ -731,7 +623,7 @@ class HttpClient:
 
 
 # =========================
-# 分类源客户端
+# Taxonomy source clients
 # =========================
 
 class NCBIClient:
@@ -743,22 +635,37 @@ class NCBIClient:
         return f"{NCBI_BROWSER_URL}?id={taxid}&lvl=0"
 
     def search_ids(self, name: str, strict_exact: bool) -> list[str]:
-        term = f"\"{name}\"[SCIN]" if strict_exact else f"{name}[SCIN]"
-        params = {"db": "taxonomy", "retmode": "json", "term": term}
+        name = name.replace('"', '')
+        term = f'"{name}"[All Names]' if strict_exact else f'{name}[All Names]'
+        params = {"db": "taxonomy", "retmode": "json", "term": term, "retmax": 100}
         payload = self.http.get_json("ncbi", NCBI_ESEARCH_URL, params=params)
-        return payload.get("esearchresult", {}).get("idlist", [])
+        result = payload.get("esearchresult", {})
+        if int(result.get("count", 0)) > 100:
+            raise ValueError("taxonomy_search_truncated:manual_review_required")
+        return result.get("idlist", [])
 
     def fetch_taxa(self, taxids: list[str]) -> list[dict[str, Any]]:
         if not taxids:
             return []
         params = {"db": "taxonomy", "id": ",".join(taxids), "retmode": "xml"}
         xml_text = self.http.get_text("ncbi", NCBI_EFETCH_URL, params=params)
+        return self.parse_taxa(xml_text)
+
+    @staticmethod
+    def parse_taxa(xml_text: str) -> list[dict[str, Any]]:
         root = ET.fromstring(xml_text)
         taxa = []
         for taxon in root.findall("./Taxon"):
             taxid = to_str(taxon.findtext("TaxId"))
             scientific_name = to_str(taxon.findtext("ScientificName"))
             rank = to_str(taxon.findtext("Rank")).lower()
+            aliases = []
+            for node in taxon.findall("./OtherNames/*"):
+                kind = to_str(node.findtext("ClassCDE")) if node.tag == "Name" else node.tag
+                name = to_str(node.findtext("DispName")) if node.tag == "Name" else to_str(node.text)
+                relation = re.sub(r"[^a-z]", "", kind.lower())
+                if relation in {"synonym", "genbanksynonym", "equivalentname", "basionym", "homotypicsynonym", "heterotypicsynonym"} and name:
+                    aliases.append({"name": name, "relation": kind, "source": "ncbi", "taxon_id": taxid})
             authority = ""
             for other_name in taxon.findall("./OtherNames/Name"):
                 class_code = norm_lower(to_str(other_name.findtext("ClassCDE")))
@@ -787,6 +694,7 @@ class NCBIClient:
                     "scientific_name": scientific_name,
                     "rank": rank,
                     "authority": authority,
+                    "synonyms": aliases,
                     "lineage": lineage_entries,
                 }
             )
@@ -834,7 +742,7 @@ class NCBIClient:
         c = norm_lower(candidate_name)
         if q == c:
             return True, False
-        if parse_binomial(q) == parse_binomial(c) and parse_binomial(q) != "":
+        if same_name(query, candidate_name):
             return True, False
         if fuzzy_max_dist > 0 and is_fuzzy_match(query, candidate_name, fuzzy_max_dist):
             return True, True
@@ -845,33 +753,33 @@ class NCBIClient:
     ) -> tuple[str, dict[str, Any] | None, list[dict[str, Any]], str]:
         """Returns (status, taxon, candidates, fuzzy_note).
         fuzzy_note is non-empty when fuzzy matching was used."""
-        ids = self.search_ids(species_name, strict_exact=True)
+        query = scientific_name(species_name)
+        ids = self.search_ids(query, strict_exact=True)
         if not ids:
-            ids = self.search_ids(species_name, strict_exact=False)
+            ids = self.search_ids(query, strict_exact=False)
         if not ids:
             return "no_match", None, [], ""
 
-        taxa = self.fetch_taxa(ids)
+        taxa = [t for t in self.fetch_taxa(ids) if any(
+            n.get("rank") == "order" and norm_lower(n.get("scientific_name", "")) == "lepidoptera"
+            for n in t.get("lineage", [])
+        )]
         exact = []
         for t in taxa:
-            if t.get("rank") != "species":
+            if t.get("rank") not in {"species", "subspecies", "varietas", "forma"}:
                 continue
-            matched, _ = self.species_name_match(species_name, t.get("scientific_name", ""))
-            if matched:
+            matched = same_name(query, t.get("scientific_name", ""))
+            synonym = next((a for a in t.get("synonyms", []) if same_name(query, a["name"])), None)
+            if matched or synonym:
+                t["match_type"] = "synonym" if synonym and not matched else "exact"
+                t["matched_name"] = synonym["name"] if synonym and not matched else t["scientific_name"]
                 exact.append(t)
         if len(exact) == 1:
             return "matched", exact[0], taxa, ""
         if len(exact) > 1:
             return "ambiguous", None, taxa, ""
 
-        close = []
-        for t in taxa:
-            matched, _ = self.species_name_match(species_name, t.get("scientific_name", ""))
-            if matched:
-                close.append(t)
-        if len(close) == 1:
-            return "matched", close[0], taxa, ""
-        if len(close) > 1 or len(taxa) > 1:
+        if len(taxa) > 1:
             return "ambiguous", None, taxa, ""
 
         # Try fuzzy matching if enabled
@@ -888,7 +796,7 @@ class NCBIClient:
             if len(fuzzy) == 1:
                 corrected = fuzzy[0].get("scientific_name", "")
                 note = f"fuzzy_match_accepted({species_name}->{corrected})"
-                return "matched", fuzzy[0], taxa, note
+                return "ambiguous", None, taxa, note.replace("accepted", "candidate")
 
         return "no_match", None, taxa, ""
 
@@ -902,6 +810,10 @@ class NCBIClient:
             return "no_match", None, []
 
         taxa = self.fetch_taxa(ids)
+        taxa = [t for t in taxa if any(
+            n.get("rank") == "order" and norm_lower(n.get("scientific_name", "")) == "lepidoptera"
+            for n in t.get("lineage", [])
+        )]
         exact = [
             t
             for t in taxa
@@ -923,7 +835,9 @@ class GBIFClient:
         self.http = http
 
     def match(self, species_name: str) -> dict[str, Any]:
-        return self.http.get_json("gbif", GBIF_MATCH_URL, params={"name": species_name})
+        return self.http.get_json("gbif", GBIF_MATCH_URL, params={
+            "name": scientific_name(species_name), "kingdom": "Animalia", "order": "Lepidoptera", "verbose": "true",
+        })
 
     def fetch_species(self, usage_key: int | str) -> dict[str, Any]:
         return self.http.get_json(
@@ -965,18 +879,40 @@ class GBIFClient:
             return "no_match", None, alternatives, "no_usage_key_or_none_match", ""
 
         canonical = self._canonical_candidate_name(payload)
-        canonical_ok = norm_lower(canonical) == norm_lower(species_name)
-        fuzzy_note = ""
-        if not canonical_ok and fuzzy_max_dist > 0:
-            if is_fuzzy_match(canonical, species_name, fuzzy_max_dist):
-                canonical_ok = True
-                fuzzy_note = f"fuzzy_match_accepted({species_name}->{canonical})"
+        canonical_ok = same_name(canonical, species_name)
         exact_ok = match_type == "EXACT" and confidence >= 95 and canonical_ok
-        alt_ok = len(alternatives) == 0
+        exact_alternatives = [a for a in alternatives if
+            to_str(a.get("matchType")).upper() == "EXACT"
+            and same_name(self._canonical_candidate_name(a), species_name)
+            and norm_lower(to_str(a.get("order"))) in {"", "lepidoptera"}
+        ]
+        target_key = payload.get("acceptedUsageKey") or usage_key
+        alt_ok = all(to_str(a.get("acceptedUsageKey") or a.get("usageKey")) == to_str(target_key) for a in exact_alternatives)
 
         if exact_ok and alt_ok:
             details = self.fetch_species(usage_key)
-            return "matched", details, alternatives, "exact", fuzzy_note
+            if not same_name(self._canonical_candidate_name(details), species_name):
+                return "ambiguous", payload, alternatives, "usage_name_differs_from_query", ""
+            matched = dict(details)
+            seen = set()
+            # ponytail: follow at most 20 explicit links; longer/broken chains require manual review.
+            while details.get("synonym") is True or "SYNONYM" in to_str(details.get("taxonomicStatus")).upper():
+                current = to_str(details.get("key"))
+                accepted_key = details.get("acceptedKey") or details.get("acceptedUsageKey")
+                if not accepted_key or to_str(accepted_key) in seen or len(seen) >= 20:
+                    return "ambiguous", payload, alternatives, "broken_or_cyclic_synonym_chain", ""
+                seen.add(current)
+                details = self.fetch_species(accepted_key)
+            if to_str(details.get("taxonomicStatus")).upper() != "ACCEPTED":
+                return "ambiguous", payload, alternatives, "accepted_status_unconfirmed", ""
+            if norm_lower(to_str(details.get("order"))) != "lepidoptera":
+                return "ambiguous", payload, alternatives, "outside_lepidoptera", ""
+            if norm_lower(to_str(details.get("rank"))) not in {"species", "subspecies", "variety", "form"}:
+                return "ambiguous", payload, alternatives, "not_species_or_infraspecies", ""
+            details = dict(details)
+            details["matched_usage"] = matched
+            details["match_type"] = "synonym" if seen else "exact"
+            return "matched", details, alternatives, "exact", ""
 
         reason_parts = []
         if match_type != "EXACT":
@@ -1001,7 +937,7 @@ class INaturalistClient:
             params={
                 "q": name,
                 "taxon_id": INAT_LEPIDOPTERA_TAXON_ID,
-                "rank": "species",
+                "rank": "species,subspecies",
                 "per_page": 10,
             },
         )
@@ -1009,7 +945,7 @@ class INaturalistClient:
         return [
             item
             for item in results
-            if isinstance(item, dict) and norm_lower(to_str(item.get("rank"))) == "species"
+            if isinstance(item, dict) and norm_lower(to_str(item.get("rank"))) in {"species", "subspecies"}
         ]
 
     def fetch_taxon(self, taxon_id: int | str) -> dict[str, Any] | None:
@@ -1095,7 +1031,7 @@ class INaturalistClient:
             if item.get("is_active") is True
             and NCBIClient.species_name_match(species_name, to_str(item.get("name")))[0]
         ]
-        if len(exact_active) == 1 and len(candidates) == 1:
+        if len(exact_active) == 1:
             taxon = self.fetch_taxon(exact_active[0].get("id", ""))
             if taxon and self._is_lepidoptera_taxon(taxon):
                 return "matched", taxon, candidates, ""
@@ -1116,25 +1052,26 @@ class INaturalistClient:
                 if taxon and self._is_lepidoptera_taxon(taxon):
                     corrected = to_str(fuzzy_active[0].get("name"))
                     note = f"fuzzy_match_accepted({species_name}->{corrected})"
-                    return "matched", taxon, candidates, note
+                    return "ambiguous", None, candidates, note.replace("accepted", "candidate")
 
         return "ambiguous", None, candidates, ""
 
 
 # =========================
-# 主解析流程
+# Main name resolution workflow
 # =========================
 
 class TaxonomyResolver:
-    def __init__(self, ncbi: NCBIClient, gbif: GBIFClient, inat: INaturalistClient, fuzzy_max_dist: int = 2):
+    def __init__(self, ncbi: NCBIClient, gbif: GBIFClient, inat: INaturalistClient, fuzzy_max_dist: int = 2, cross_validate: bool = False):
         self.ncbi = ncbi
         self.gbif = gbif
         self.inat = inat
         self.fuzzy_max_dist = fuzzy_max_dist
+        self.cross_validate = cross_validate
 
     @staticmethod
     def blank_fill() -> dict[str, str]:
-        return {
+        return {**dict.fromkeys(AUDIT_COLUMNS, ""), **{
             "family": "",
             "fid": "",
             "subfamliy": "",
@@ -1148,7 +1085,7 @@ class TaxonomyResolver:
             "source": "",
             "source link": "",
             "note": "",
-        }
+        }}
 
     @staticmethod
     def needs_subfamily_backfill(fill: dict[str, str]) -> bool:
@@ -1263,6 +1200,53 @@ class TaxonomyResolver:
         return False
 
     def resolve(self, origin_species: str) -> Resolution:
+        result = self._resolve(origin_species)
+        fill = result.fill
+        fill["resolved_at"] = now_iso()
+        fill["resolution_status"] = {
+            "genus_fallback": "genus_only", "skip_dot": "unresolved", "unresolved_with_review": "unresolved",
+        }.get(result.status, "resolved")
+        if result.status == "skip_dot":
+            fill["note"] = append_note(fill["note"], "provisional_name;review_needed")
+        if result.status == "unresolved_with_review":
+            fill["resolution_status"] = "ambiguous" if any("ambiguous" in r.reason for r in result.reviews) else "unresolved"
+        if result.status == "genus_fallback":
+            fill["note"] = append_note(fill["note"], "species_unresolved;review_needed")
+        if self.cross_validate and fill.get("species"):
+            evidence = json.loads(fill.get("name_evidence") or "[]")
+            preferred_name = fill["species"]
+            for source, client in [("ncbi", self.ncbi), ("gbif", self.gbif), ("inaturalist", self.inat)]:
+                if source == fill["source"]:
+                    continue
+                try:
+                    outcome = client.resolve_species(origin_species, fuzzy_max_dist=0)
+                    status, taxon = outcome[:2]
+                    item = {"source": source, "status": status}
+                    if status == "ambiguous" and source == "ncbi":
+                        fill["resolution_status"] = "ambiguous"
+                        fill["note"] = append_note(fill["note"], "primary_source_ambiguous;review_needed")
+                    if status == "matched" and taxon:
+                        if source == "ncbi":
+                            other = self._build_from_ncbi_species(taxon)
+                        elif source == "gbif":
+                            other = self._build_from_gbif(taxon)
+                        else:
+                            other = self._build_from_inat(taxon)
+                        item.update({"species": other["species"], "accepted_name": other["accepted_name"],
+                                     "accepted_id": other["accepted_id"], "source_link": other["source link"]})
+                        if not same_name(preferred_name, other["species"]) or not same_name(fill["accepted_name"], other["accepted_name"]):
+                            fill["resolution_status"] = "conflict"
+                            fill["note"] = append_note(fill["note"], "database_conflict;review_needed")
+                    evidence.append(item)
+                except Exception as exc:
+                    evidence.append({"source": source, "status": "validation_error", "error": type(exc).__name__})
+                    fill["note"] = append_note(fill["note"], "validation_incomplete;review_needed")
+                    if fill["resolution_status"] != "conflict":
+                        fill["resolution_status"] = "validation_incomplete"
+            fill["name_evidence"] = json.dumps(evidence, ensure_ascii=False)
+        return result
+
+    def _resolve(self, origin_species: str) -> Resolution:
         origin_species = norm_space(origin_species)
         fill = self.blank_fill()
         reviews: list[ReviewItem] = []
@@ -1304,19 +1288,25 @@ class TaxonomyResolver:
                 fill["note"] = append_note(fill["note"], inat_fuzzy)
             return Resolution(fill=fill, reviews=reviews, status="inat_match")
 
+        candidate_evidence = json.dumps([
+            {"source": "ncbi", "status": ncbi_status, "candidates": ncbi_candidates},
+            {"source": "gbif", "status": gbif_status, "reason": gbif_reason, "candidate": gbif_payload, "alternatives": gbif_alts},
+            {"source": "inaturalist", "status": inat_status, "candidates": inat_candidates},
+        ], ensure_ascii=False)
         # --- All three sources failed at species level -> genus fallback first ---
         genus = first_token(origin_species)
         if genus:
             genus_status, genus_taxon, genus_candidates = self.ncbi.resolve_genus(genus)
             if genus_status == "matched" and genus_taxon:
                 fill = self._build_from_ncbi_genus_fallback(genus_taxon)
+                fill["name_evidence"] = candidate_evidence
                 fill["note"] = append_note(fill["note"], "genus_fallback")
                 return Resolution(fill=fill, reviews=reviews, status="genus_fallback")
         else:
             genus_status = "no_match"
             genus_candidates = []
 
-        # 只有物种链走到 iNaturalist 仍失败，且 genus fallback 也失败时才进入 review。
+        # Send the name for review only if both the species lookup through iNaturalist and the genus fallback fail.
         if inat_status == "ambiguous":
             reviews.append(
                 ReviewItem(
@@ -1363,6 +1353,7 @@ class TaxonomyResolver:
 
         fill["note"] = append_note(fill["note"], "no_match")
         fill["note"] = append_note(fill["note"], "review_needed")
+        fill["name_evidence"] = candidate_evidence
         return Resolution(fill=fill, reviews=reviews, status="unresolved_with_review")
 
     def _build_from_ncbi_species(self, taxon: dict[str, Any]) -> dict[str, str]:
@@ -1376,15 +1367,26 @@ class TaxonomyResolver:
         fill["sfid"] = sfid or ""
         fill["genuis"] = genus or ""
         fill["gid"] = gid or ""
-        fill["species"] = taxon.get("scientific_name", "")
+        species, species_id = self.ncbi.extract_rank(taxon, "species")
+        if not species or not species_id:
+            raise ValueError("missing_species_parent")
+        fill["species"] = species
         fill["authority"] = to_str(taxon.get("authority"))
         try:
-            fill["basionym"] = self.ncbi.fetch_basionym(taxon.get("taxid", ""))
+            fill["basionym"] = next((a["name"] for a in taxon.get("synonyms", []) if norm_lower(a["relation"]) == "basionym"), "") or self.ncbi.fetch_basionym(taxon.get("taxid", ""))
         except Exception:  # noqa: BLE001
             fill["basionym"] = ""
-        fill["sid"] = taxon.get("taxid", "")
+        fill["sid"] = species_id
         fill["source"] = "ncbi"
         fill["source link"] = self.ncbi_url(taxon.get("taxid", ""))
+        fill.update({
+            "match_type": taxon.get("match_type", "exact"),
+            "matched_name": taxon.get("matched_name", taxon["scientific_name"]),
+            "matched_rank": taxon["rank"], "matched_id": taxon["taxid"],
+            "accepted_name": taxon["scientific_name"], "accepted_id": taxon["taxid"],
+            "synonyms": json.dumps(taxon.get("synonyms", []), ensure_ascii=False),
+        })
+        fill["name_evidence"] = json.dumps([{k: fill[k] for k in ["source", "source link", "matched_name", "matched_rank", "matched_id", "accepted_name", "accepted_id", "match_type"]}], ensure_ascii=False)
         return fill
 
     def _build_from_gbif(self, payload: dict[str, Any]) -> dict[str, str]:
@@ -1409,6 +1411,20 @@ class TaxonomyResolver:
         fill["sfid"] = to_str(payload.get("subfamilyKey"))
         fill["source"] = "gbif"
         fill["source link"] = self.gbif_url(usage_key)
+        matched = payload.get("matched_usage", payload)
+        fill.update({
+            "match_type": payload.get("match_type", "exact"),
+            "matched_name": self.gbif._canonical_candidate_name(matched),
+            "matched_rank": to_str(matched.get("rank")).lower(), "matched_id": to_str(matched.get("key")),
+            "accepted_name": self.gbif._canonical_candidate_name(payload), "accepted_id": to_str(usage_key),
+        })
+        if fill["matched_rank"] != "species" and not payload.get("speciesKey"):
+            raise ValueError("missing_species_parent")
+        aliases = []
+        if fill["match_type"] == "synonym":
+            aliases.append({"name": fill["matched_name"], "relation": "synonym", "source": "gbif", "taxon_id": fill["accepted_id"]})
+        fill["synonyms"] = json.dumps(aliases, ensure_ascii=False)
+        fill["name_evidence"] = json.dumps([{k: fill[k] for k in ["source", "source link", "matched_name", "matched_rank", "matched_id", "accepted_name", "accepted_id", "match_type"]}], ensure_ascii=False)
         return fill
 
     def _build_from_inat(self, taxon: dict[str, Any]) -> dict[str, str]:
@@ -1422,12 +1438,22 @@ class TaxonomyResolver:
         fill["sfid"] = sfid or ""
         fill["genuis"] = genus or ""
         fill["gid"] = gid or ""
-        fill["species"] = to_str(taxon.get("name"))
+        if to_str(taxon.get("rank")) == "species":
+            species, species_id = to_str(taxon.get("name")), to_str(taxon.get("id"))
+        else:
+            species, species_id = self._extract_inat_rank(taxon, "species")
+        if not species or not species_id:
+            raise ValueError("missing_species_parent")
+        fill["species"] = species
         fill["authority"] = ""
         fill["basionym"] = ""
-        fill["sid"] = to_str(taxon.get("id"))
+        fill["sid"] = species_id
         fill["source"] = "inaturalist"
         fill["source link"] = self.inat_url(taxon.get("id", ""))
+        fill.update({"match_type": "exact", "matched_name": to_str(taxon.get("name")),
+                     "matched_rank": to_str(taxon.get("rank")), "matched_id": to_str(taxon.get("id")),
+                     "accepted_name": to_str(taxon.get("name")), "accepted_id": to_str(taxon.get("id"))})
+        fill["name_evidence"] = json.dumps([{k: fill[k] for k in ["source", "source link", "matched_name", "matched_rank", "matched_id", "accepted_name", "accepted_id", "match_type"]}], ensure_ascii=False)
         return fill
 
     def _build_from_ncbi_genus_fallback(self, taxon: dict[str, Any]) -> dict[str, str]:
@@ -1506,7 +1532,7 @@ class TaxonomyResolver:
 
 
 # =========================
-# 文件读写
+# File input and output
 # =========================
 
 def build_expected_index(raw_headers: list[str]) -> dict[str, int | None]:
@@ -1607,10 +1633,11 @@ def write_csv(
     rows: list[dict[str, str]],
     fieldnames: list[str],
     encoding: str = "utf-8",
+    delimiter: str = ",",
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding=encoding) as fh:
-        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer = csv.DictWriter(fh, fieldnames=fieldnames, delimiter=delimiter)
         writer.writeheader()
         for row in rows:
             writer.writerow({k: row.get(k, "") for k in fieldnames})
@@ -1638,7 +1665,7 @@ def apply_fill(
     row: dict[str, str], fill: dict[str, str], overwrite_existing: bool
 ) -> dict[str, str]:
     out = dict(row)
-    for col in [
+    for col in AUDIT_COLUMNS + [
         "family",
         "fid",
         "subfamliy",
@@ -1653,6 +1680,12 @@ def apply_fill(
     ]:
         new_val = to_str(fill.get(col))
         old_val = to_str(out.get(col))
+        if col in AUDIT_COLUMNS:
+            out[col] = new_val
+            continue
+        if overwrite_existing:
+            out[col] = new_val
+            continue
         if not new_val:
             continue
         if overwrite_existing or not old_val:
@@ -1660,6 +1693,12 @@ def apply_fill(
 
     out["source link"] = merge_links(out.get("source link", ""), fill.get("source link", ""))
     out["note"] = append_note(out.get("note", ""), fill.get("note", ""))
+    if not overwrite_existing and any(
+        to_str(row.get(col)) and to_str(row.get(col)) != to_str(fill.get(col))
+        for col in ["species", "sid", "source"]
+    ):
+        out["resolution_status"] = "existing_assignment_conflict"
+        out["note"] = append_note(out["note"], "existing_assignment_conflict;review_needed")
     return out
 
 
@@ -1721,13 +1760,14 @@ def parse_args() -> argparse.Namespace:
         "--fuzzy-max-dist",
         type=int,
         default=2,
-        help="Max edit distance for fuzzy name matching (0 disables fuzzy matching)",
+        help="Max edit distance for review candidates only (never automatically accepted)",
     )
+    parser.add_argument("--cross-validate", action="store_true", help="Compare all three sources; quarantine conflicts and failed validations for review")
     return parser.parse_args()
 
 
 # =========================
-# 主入口
+# Command-line entry point
 # =========================
 
 def main() -> int:
@@ -1779,7 +1819,7 @@ def main() -> int:
     ncbi = NCBIClient(http=http)
     gbif = GBIFClient(http=http)
     inat = INaturalistClient(http=http)
-    resolver = TaxonomyResolver(ncbi=ncbi, gbif=gbif, inat=inat, fuzzy_max_dist=args.fuzzy_max_dist)
+    resolver = TaxonomyResolver(ncbi=ncbi, gbif=gbif, inat=inat, fuzzy_max_dist=args.fuzzy_max_dist, cross_validate=args.cross_validate)
 
     result_by_key: dict[str, Resolution] = {}
     stats = {
@@ -1812,6 +1852,8 @@ def main() -> int:
             )
             res.fill["note"] = append_note(res.fill["note"], f"error:{type(exc).__name__}")
             res.fill["note"] = append_note(res.fill["note"], "review_needed")
+            res.fill["resolution_status"] = "unresolved"
+            res.fill["resolved_at"] = now_iso()
         return key, res
 
     pool: ThreadPoolExecutor | None = None
@@ -1851,7 +1893,7 @@ def main() -> int:
         if pool is not None:
             pool.shutdown(wait=True)
 
-    # 亚科补填必须等整批物种都解析完，才能做同属回填。
+    # Resolve the full batch before filling missing subfamilies from species in the same genus.
     genus_groups: dict[str, list[str]] = {}
     for key in species_order:
         if key not in result_by_key:
@@ -1892,7 +1934,7 @@ def main() -> int:
                 res.fill["sfid"] = donor_sfid
                 res.fill["note"] = append_note(res.fill["note"], "subfamily_backfilled_from_same_genus")
 
-    # 同属仍补不上时，再用 NCBI genus 补亚科。
+    # If the batch has no matching genus with a subfamily, try the NCBI genus record.
     for key in species_order:
         if key not in result_by_key:
             continue
@@ -1902,7 +1944,7 @@ def main() -> int:
         origin_species = species_map[key]
         resolver._backfill_subfamily_from_ncbi_genus(origin_species, res.fill, res.reviews)
 
-    # 最后一层再用 iNaturalist genus 补亚科。
+    # Use the iNaturalist genus record as the final fallback for the subfamily.
     for key in species_order:
         if key not in result_by_key:
             continue
@@ -1935,6 +1977,7 @@ def main() -> int:
     review_genus_rows: list[dict[str, str]] = []
     review_subfamily_rows: list[dict[str, str]] = []
     review_none_rows: list[dict[str, str]] = []
+    audit_rows: list[dict[str, str]] = []
 
     for key in species_order:
         if key not in result_by_key:
@@ -1950,6 +1993,7 @@ def main() -> int:
             fill=res.fill,
             overwrite_existing=args.overwrite_existing,
         )
+        audit_rows.append(dict(applied))
 
         if res.status == "skip_dot":
             drop_dot_rows.append(applied)
@@ -1961,25 +2005,15 @@ def main() -> int:
         has_subfamily = bool(to_str(applied.get("subfamliy")))
         source = norm_lower(applied.get("source", ""))
 
-        if res.status == "unresolved_with_review":
+        if applied.get("resolution_status") in {"conflict", "validation_incomplete", "existing_assignment_conflict", "ambiguous"} and res.status != "unresolved_with_review":
+            review_none_rows.append(build_review_output_row(applied, {
+                "review_reason_human": applied["resolution_status"],
+            }))
+        elif res.status == "unresolved_with_review":
             has_runtime_error = any(
                 to_str(item.reason).startswith("exception:") for item in res.reviews
             )
             primary_review = select_primary_review(res.reviews)
-            enriched_applied = enrich_review_row_with_recommendation(
-                dict(applied),
-                res.reviews,
-                ncbi=ncbi,
-                gbif=gbif,
-                inat=inat,
-            )
-            if not has_runtime_error and bool(to_str(enriched_applied.get("species"))):
-                clean_sp_rows.append(normalize_promoted_clean_row(enriched_applied))
-                if not to_str(enriched_applied.get("subfamliy")):
-                    context = build_review_context("review_subfamily", res.reviews)
-                    review_subfamily_rows.append(build_review_output_row(enriched_applied, context))
-                    stats["review_subfamily"] += 1
-                continue
             bucket = (
                 "review_genus"
                 if (
@@ -1990,6 +2024,8 @@ def main() -> int:
                 else "review_none"
             )
             context = build_review_context(bucket, res.reviews)
+            # A suggested candidate is evidence for review, never a confirmed assignment.
+            enriched_applied = dict(applied, species="", sid="")
             review_row = build_review_output_row(enriched_applied, context)
             if bucket == "review_genus":
                 review_genus_rows.append(review_row)
@@ -2010,16 +2046,13 @@ def main() -> int:
             context = build_review_context("review_none", res.reviews)
             review_none_rows.append(
                 build_review_none_output_row(
-                    enrich_review_row_with_recommendation(
-                        dict(applied),
-                        res.reviews,
-                        ncbi=ncbi,
-                        gbif=gbif,
-                        inat=inat,
-                    ),
+                    applied,
                     context,
                 )
             )
+
+    # Keep every queried original name and its decision, including unresolved records.
+    write_csv(Path(f"{prefix}.name_audit.tsv"), audit_rows, fieldnames, delimiter="\t")
 
     # Write output files
     write_csv(Path(f"{prefix}.drop.dot.csv"), drop_dot_rows, fieldnames)
@@ -2094,6 +2127,15 @@ def main() -> int:
         encoding="utf-8",
     )
     print(f"[done] {counts_path}: 1 file", flush=True)
+    Path(f"{prefix}.run.json").write_text(json.dumps({
+        "completed_at": now_iso(), "input": str(input_path),
+        "input_sha256": hashlib.sha256(input_path.read_bytes()).hexdigest(),
+        "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "cache_db": str(cache_db), "cross_validate": args.cross_validate,
+        "source_priority": ["ncbi", "gbif", "inaturalist"],
+        "fuzzy_policy": "review_only", "fuzzy_max_dist": args.fuzzy_max_dist,
+        "counts": count_summary,
+    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     http.close()
     cache.close()

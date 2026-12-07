@@ -828,6 +828,7 @@ def build_genome_record(
     return OrderedDict(
         [
             ("source", clean_value(row.get("source"))),
+            ("original_name", clean_value(row.get("Organism Name"))),
             ("assembly_accession", accession),
             ("assembly_level", clean_value(row.get("Assembly Level"))),
             (
@@ -934,6 +935,7 @@ def write_document(
 
 GENOME_OWNED_FIELDS = {
     "source",
+    "original_name",
     "assembly_accession",
     "assembly_level",
     "assembly_release_date",
