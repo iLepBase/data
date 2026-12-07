@@ -162,3 +162,15 @@ uv run /home/iLepbase/script/clean_species/clean_species.py \
    - Taxa Autocomplete API：https://api.inaturalist.org/v1/taxa/autocomplete
    - Taxa Detail API：https://api.inaturalist.org/v1/taxa/{taxon_id}
    - 脚本约束：只接受 `Lepidoptera` 范围内的 taxon，内部固定使用 `taxon_id=47157`
+## English overview
+
+# Taxonomic name reconciliation: supporting documentation
+
+See the [module guide](../README.md) for the current workflow, script inventory and command-line options.
+
+Files in this subdirectory are supporting utilities or historical documentation. Check source-specific input paths before running a job.
+
+---
+
+## 中文原文 / Original Chinese documentation
+

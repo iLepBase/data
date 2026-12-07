@@ -162,3 +162,15 @@ uv run /home/iLepbase/script/clean_species/clean_species.py \
    - Taxa Autocomplete API：https://api.inaturalist.org/v1/taxa/autocomplete
    - Taxa Detail API：https://api.inaturalist.org/v1/taxa/{taxon_id}
    - 脚本约束：只接受 `Lepidoptera` 范围内的 taxon，内部固定使用 `taxon_id=47157`
+## English overview
+
+# Historical workflow reference
+
+This directory is retained from the original snapshot for provenance. It is not an active workflow entry point. Use the module guides under `script/taxonomy/` and `script/transcriptome/`.
+
+The archived SRA normalizer differs from the active implementation; it has not been merged or validated as equivalent. Historical data and review tables describe earlier processing stages and should not be interpreted as final release counts. Original paths and environment assumptions may no longer apply.
+
+---
+
+## 中文原文 / Original Chinese documentation
+

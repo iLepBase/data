@@ -85,3 +85,15 @@ python script/genome/clean/clean_genome.py --source ngdc --overwrite
 目录里原来的 [clean_ncbi.py](/data-z/zhanglab-1/iLepbase/script/genome/clean/clean_ncbi.py)、[clean_ibg.py](/data-z/zhanglab-1/iLepbase/script/genome/clean/clean_ibg.py)、[clean_ngdc.py](/data-z/zhanglab-1/iLepbase/script/genome/clean/clean_ngdc.py) 仍可继续使用。
 
 后续建议优先使用统一入口 [clean_genome.py](/data-z/zhanglab-1/iLepbase/script/genome/clean/clean_genome.py)。
+## English overview
+
+# Genome acquisition and cleaning: supporting documentation
+
+See the [module guide](../README.md) for the current workflow, script inventory and command-line options.
+
+Files in this subdirectory are supporting utilities or historical documentation. Check source-specific input paths before running a job.
+
+---
+
+## 中文原文 / Original Chinese documentation
+

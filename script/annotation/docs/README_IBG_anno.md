@@ -144,3 +144,15 @@ IBG_00002,Bombyx mori
 - `ibg_id` 可为空，但建议保留，便于输出文件命名和后续核对
 
 
+## English overview
+
+# Genome annotation acquisition: supporting documentation
+
+See the [module guide](../README.md) for the current workflow, script inventory and command-line options.
+
+Files in this subdirectory are supporting utilities or historical documentation. Check source-specific input paths before running a job.
+
+---
+
+## 中文原文 / Original Chinese documentation
+
